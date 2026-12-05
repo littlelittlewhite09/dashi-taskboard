@@ -11,6 +11,19 @@ const IssueSelectionContext = createContext<{
 
 export function useIssueSelection() { return useContext(IssueSelectionContext); }
 
+function selectionWithDescendants(tasks: Task[], ids: Iterable<string>): Set<string> {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const selected = new Set<string>();
+  const queue = [...ids];
+  for (const id of queue) {
+    const task = byId.get(id);
+    if (!task || selected.has(id)) continue;
+    selected.add(id);
+    queue.push(...task.relations.subIssues.map((child) => child.id));
+  }
+  return selected;
+}
+
 export function IssueSelectionProvider({ scope, tasks, visibleTasks, onUpdate, children }: {
   scope: string;
   tasks: Task[];
@@ -26,7 +39,10 @@ export function IssueSelectionProvider({ scope, tasks, visibleTasks, onUpdate, c
   const value = useMemo(() => ({ tasks, selected, busy, toggle: (id: string) => {
     setSelected((current) => {
       const next = new Set(current);
-      if (next.has(id)) next.delete(id); else next.add(id);
+      const selecting = !current.has(id);
+      for (const descendantId of selectionWithDescendants(tasks, [id])) {
+        if (selecting) next.add(descendantId); else next.delete(descendantId);
+      }
       return next;
     });
   } }), [tasks, selected, busy]);
@@ -49,7 +65,7 @@ export function IssueSelectionProvider({ scope, tasks, visibleTasks, onUpdate, c
     {children}
     {selectedTasks.length > 0 && <div className="issue-bulk-toolbar" role="toolbar" aria-label={text("批量操作", "Bulk actions")}>
       <strong>{text(`已选 ${selectedTasks.length} 项`, `${selectedTasks.length} selected`)}</strong>
-      <button type="button" disabled={busy} onClick={() => setSelected(new Set(visibleTasks.map((task) => task.id)))}>{text("全选当前结果", "Select all results")}</button>
+      <button type="button" disabled={busy} onClick={() => setSelected(selectionWithDescendants(tasks, visibleTasks.map((task) => task.id)))}>{text("全选当前结果", "Select all results")}</button>
       <label>{text("修改状态", "Change status")} <select aria-label={text("批量修改状态", "Change selected issue status")} disabled={busy} value="" onChange={(event) => void changeStatus(event.target.value as TaskStatus)}>
         <option value="" disabled>{busy ? text("更新中…", "Updating…") : text("选择状态…", "Choose status…")}</option>
         {TASK_STATUSES.map((status) => <option key={status} value={status}>{taskStatusLabel(language, status)}</option>)}
