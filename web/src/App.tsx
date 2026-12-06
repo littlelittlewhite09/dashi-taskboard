@@ -3815,6 +3815,7 @@ export function App() {
         ) : boardView !== "readme"
           && hasLoadedTasks
           && tasks.length === 0
+          && archivedTasks.length === 0
           && selectedProject
           && aiImportReadyProjectId === selectedProject.id ? (
           <div className="page-empty">
