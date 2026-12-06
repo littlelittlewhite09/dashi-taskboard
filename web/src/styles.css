@@ -9794,8 +9794,12 @@ kbd {
 .issue-bulk-toolbar button, .issue-bulk-toolbar select { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
 
 .project-link-list { flex-direction: column; max-height: 50vh; overflow-y: auto; }
-.project-link-list .button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
-.project-link-list small { overflow-wrap: anywhere; }
+.project-link-list .button { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; height: auto; min-height: 40px; flex-shrink: 0; padding: 8px 10px; text-align: left; }
+.project-link-list .button strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-link-list .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.project-link-current { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--accent); font-size: 11px; }
+.project-link-current svg { width: 13px; height: 13px; }
+.delete-dialog .project-link-status { margin-top: 12px; }
 .project-delete-dialog fieldset { margin: 16px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 .project-delete-dialog fieldset label { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
 .project-delete-dialog fieldset input { width: auto; }

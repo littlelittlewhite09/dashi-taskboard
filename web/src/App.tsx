@@ -1241,6 +1241,13 @@ export function App() {
             codexHostId: project.hostId, workspacePath: project.workspacePath } }]
       : []
   ));
+  const currentProjectLink = projectLinkTarget
+    ? projectCodexIdentities[projectLinkTarget.id] ?? projectLinkTarget.codexIdentity
+    : null;
+  const currentProjectLinkChoice = codexProjectChoices.find((choice) => currentProjectLink
+    && choice.codexIdentity?.codexProjectId === currentProjectLink.codexProjectId
+    && choice.codexIdentity.codexProjectKind === currentProjectLink.codexProjectKind
+    && choice.codexIdentity.codexHostId === currentProjectLink.codexHostId);
   const projectMenuCandidates = projectChoices.filter(
     (project) => project.id !== GLOBAL_PROJECT_ID || project.issueCount > 0,
   );
@@ -4212,10 +4219,22 @@ export function App() {
               ? text(`关联“${projectLinkTarget.name}”的 Codex 项目`, `Link a Codex project to “${projectLinkTarget.name}”`)
               : text("从 Codex 项目添加", "Add from Codex project")}</h2>
             <p>{text("Dashboard 项目独立保存，删除它不会删除 Codex 项目。", "Dashboard projects are stored independently. Deleting one keeps the Codex project.")}</p>
+            {projectLinkTarget && <p className="project-link-status" title={currentProjectLink?.workspacePath}>
+              {currentProjectLinkChoice
+                ? <>{text("当前关联：", "Currently linked: ")}<strong>{currentProjectLinkChoice.name}</strong></>
+                : currentProjectLink
+                  ? text("当前关联的 Codex 项目暂不可用", "The currently linked Codex project is unavailable")
+                  : text("当前未关联 Codex 项目", "No Codex project linked")}
+            </p>}
             <div className="project-link-list">
               {codexProjectChoices.map((choice) => <button className="button secondary" type="button"
-                key={choice.id} disabled={openingProjectId !== null} onClick={() => void linkCodexProject(choice)}>
-                <strong>{choice.name}</strong><small>{choice.codexIdentity?.workspacePath}</small>
+                key={choice.id} title={choice.codexIdentity?.workspacePath}
+                aria-pressed={choice.id === currentProjectLinkChoice?.id}
+                disabled={openingProjectId !== null} onClick={() => void linkCodexProject(choice)}>
+                <strong>{choice.name}</strong>
+                {choice.id === currentProjectLinkChoice?.id && <span className="project-link-current">
+                  <LinearIcon name="check" />{text("当前关联", "Currently linked")}
+                </span>}
               </button>)}
               {codexProjectChoices.length === 0 && <p>{text("请在独立桌面 App 或 Codex 内打开看板，以读取可关联的项目。", "Open the board in the desktop app or Codex to read available projects.")}</p>}
             </div>
