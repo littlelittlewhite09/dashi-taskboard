@@ -1544,7 +1544,7 @@ export function createTaskboardServer(options = {}) {
         const codexProjectId = codexTarget?.codexProjectId ?? projectId;
         const codexWorkspace = desktopWorkspaces[codexProjectId]
           ?? (codexTarget?.codexProjectKind === "local"
-            ? (await readCodexProjectWorkspaces(resolved.codexStatePath))[codexProjectId]
+            ? codexTarget.workspacePath
             : undefined);
         resolvedWorkspace = codexWorkspace
           ? await resolveMappedAiWorkspace(projectId, database.getProject(projectId), {
