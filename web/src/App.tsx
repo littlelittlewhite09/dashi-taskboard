@@ -2861,19 +2861,26 @@ export function App() {
   async function archiveTask(task: Task) {
     setActionError(null);
     try {
-      const archived = await archiveTaskRequest(task);
-      setTasks((current) => current.filter((candidate) => candidate.id !== task.id));
-      setArchivedTasks((current) => sortTasks([
-        ...current.filter((candidate) => candidate.id !== archived.id),
-        archived,
-      ]));
-      pushUndo(text(`${task.identifier} 已归档。`, `${task.identifier} was archived.`), async () => {
-        const restored = await restoreTaskRequest(archived);
-        setArchivedTasks((current) => current.filter((candidate) => candidate.id !== restored.id));
-        setTasks((current) => sortTasks([
-          ...current.filter((candidate) => candidate.id !== restored.id),
-          restored,
+      const archivedTree: Task[] = [];
+      const targets = [...descendantTasks(task, tasksRef.current).reverse(), task];
+      for (const target of targets) {
+        const archived = await archiveTaskRequest(target);
+        archivedTree.push(archived);
+        setTasks((current) => current.filter((candidate) => candidate.id !== archived.id));
+        setArchivedTasks((current) => sortTasks([
+          ...current.filter((candidate) => candidate.id !== archived.id),
+          archived,
         ]));
+      }
+      pushUndo(text(`${task.identifier} 已归档。`, `${task.identifier} was archived.`), async () => {
+        for (const archived of [...archivedTree].reverse()) {
+          const restored = await restoreTaskRequest(archived);
+          setArchivedTasks((current) => current.filter((candidate) => candidate.id !== restored.id));
+          setTasks((current) => sortTasks([
+            ...current.filter((candidate) => candidate.id !== restored.id),
+            restored,
+          ]));
+        }
       });
     } catch (error) {
       setActionError(error instanceof ApiError && error.code === "VERSION_CONFLICT"
