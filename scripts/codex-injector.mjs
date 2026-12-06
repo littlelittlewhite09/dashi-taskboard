@@ -1127,12 +1127,6 @@ async function openAttachment(request) {
   return { opened: true, localPath: attachmentPath };
 }
 
-let automationClientSourcePromise;
-function loadAutomationClientSource() {
-  automationClientSourcePromise ??= readFile(new URL("./capnweb-dist.js", import.meta.url), "utf8");
-  return automationClientSourcePromise;
-}
-
 async function requestNativeCodexAutomation(cdp, executionContextId, method, params) {
   const operation = {
     "list-automations": "list",
@@ -1140,19 +1134,19 @@ async function requestNativeCodexAutomation(cdp, executionContextId, method, par
     "automation-update": "update",
   }[method];
   if (!operation) throw new Error(`Unsupported Codex automation method: ${method}`);
-  const clientSource = await loadAutomationClientSource();
   const evaluation = await cdp.send("Runtime.evaluate", {
     expression: `(async () => {
-      const clientSource = ${JSON.stringify(clientSource)};
       const operation = ${JSON.stringify(operation)};
       const params = ${JSON.stringify(params)};
       try {
-        const factory = new Function(clientSource + "\\nreturn { newMessagePortRpcSession };");
-        const { newMessagePortRpcSession } = factory();
-        const channel = new MessageChannel();
-        window.postMessage({ type: "connect-app-host", port: channel.port2 }, "*", [channel.port2]);
-        const host = newMessagePortRpcSession(channel.port1);
-        const service = host?.services?.localAutomations;
+        // A second app-host connection replaces the native AppView and clears its readiness.
+        const entryUrl = Array.from(document.querySelectorAll('script[type="module"][src]')).at(-1)?.src;
+        if (!entryUrl) throw new Error("无法定位 Codex 原生模块入口");
+        const { __webpack_require__: require } = await import(entryUrl);
+        const nativeHost = Object.values(require.c).map((module) => module.exports).find((exports) => (
+          exports && Object.hasOwn(exports, "appHost") && Object.hasOwn(exports, "appServices")
+        ));
+        const service = nativeHost?.appServices?.localAutomations;
         if (!service || typeof service[operation] !== "function") {
           return { ok: false, error: "当前 Codex 版本没有提供原生自动任务服务" };
         }
