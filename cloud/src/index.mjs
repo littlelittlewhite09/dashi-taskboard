@@ -1047,6 +1047,15 @@ async function deleteProjectLabel(env, projectId, label) {
   return getProject(env, projectId);
 }
 
+async function renameProject(env, id, name) {
+  if (!await getProject(env, id)) throw new ApiError(404, "PROJECT_NOT_FOUND", `Project '${id}' does not exist`);
+  if (["local", "jira-my-tasks"].includes(id)) {
+    throw new ApiError(403, "PROJECT_RENAME_FORBIDDEN", "System projects cannot be renamed");
+  }
+  await env.DB.prepare("UPDATE projects SET name = ?, updated_at = ? WHERE id = ?").bind(name, now(), id).run();
+  return getProject(env, id);
+}
+
 async function getProjectDeletionPreview(env, id) {
   const tasks = await env.DB.prepare("SELECT * FROM tasks WHERE project_id = ? ORDER BY id").bind(id).all();
   const comments = await env.DB.prepare(`SELECT comments.* FROM comments JOIN tasks ON tasks.id = comments.task_id
@@ -2601,7 +2610,14 @@ async function routeApi(request, env, actor, url) {
   if (projectMatch) {
     requireNoQuery(url, "Project routes");
     const projectId = validateProjectId(decodePathPart(projectMatch[1], "Project id"));
-    if (request.method !== "DELETE") methodNotAllowed(["DELETE"]);
+    if (request.method === "PATCH") {
+      const body = await readJson(request);
+      assertPlainObject(body);
+      assertAllowedKeys(body, new Set(["name"]));
+      const name = stringField(body.name, "name", { required: true, maxLength: 120 });
+      return json(200, { project: await renameProject(env, projectId, name) });
+    }
+    if (request.method !== "DELETE") methodNotAllowed(["PATCH", "DELETE"]);
     const body = request.body ? await readJson(request) : {};
     assertPlainObject(body);
     assertAllowedKeys(body, new Set(["version"]));

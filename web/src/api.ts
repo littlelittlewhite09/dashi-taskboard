@@ -533,8 +533,15 @@ export function getProjectDeletionPreview(projectId: string): Promise<ProjectDel
   return request(`/api/projects/${encodeURIComponent(projectId)}/deletion-preview`);
 }
 
-export async function deleteProject(projectId: string, preview: ProjectDeletionPreview, action: "archive" | "delete"): Promise<void> {
-  if (preview.threads.length > 0) {
+export async function renameProject(projectId: string, name: string): Promise<Project> {
+  const data = await request<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH", body: JSON.stringify({ name }),
+  });
+  return data.project;
+}
+
+export async function deleteProject(projectId: string, preview: ProjectDeletionPreview, action: "keep" | "archive" | "delete"): Promise<void> {
+  if (action !== "keep" && preview.threads.length > 0) {
     await request(`/api/local/projects/${encodeURIComponent(projectId)}/conversations`, {
       method: "POST",
       body: JSON.stringify({ action, version: preview.version }),

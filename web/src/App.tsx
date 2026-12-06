@@ -26,6 +26,7 @@ import {
   deleteArchivedTask as deleteArchivedTaskRequest,
   deleteProjectLabel as deleteProjectLabelRequest,
   deleteProject as deleteProjectRequest,
+  renameProject as renameProjectRequest,
   getProjectDeletionPreview,
   type ProjectDeletionPreview,
   getAiChatCatalog,
@@ -375,6 +376,7 @@ const EVENT_NAMES = [
   "attachment.created",
   "attachment.deleted",
   "project.created",
+  "project.updated",
   "project.deleted",
   "project.labels.updated",
   "project.readme.updated",
@@ -661,7 +663,7 @@ function LocalRealtimeSync({
           || !eventProjectId
           || eventProjectId === selectedProjectId
         );
-      if (event.type === "project.created" || event.type === "project.deleted") {
+      if (event.type === "project.created" || event.type === "project.updated" || event.type === "project.deleted") {
         scheduleRefresh({ projects: true, tasks: event.type === "project.deleted" && affectsSelectedProject, projectId: eventProjectId });
         return;
       }
@@ -842,6 +844,7 @@ export function App() {
   const [projectContextMenu, setProjectContextMenu] = useState<ProjectContextMenuState | null>(null);
   const [projectCreateOpen, setProjectCreateOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const [renamingProject, setRenamingProject] = useState<ProjectChoice | null>(null);
   const [jiraDialogOpen, setJiraDialogOpen] = useState(false);
   const [jiraConnection, setJiraConnection] = useState<JiraConnection | null>(null);
   const [jiraSaving, setJiraSaving] = useState(false);
@@ -850,7 +853,7 @@ export function App() {
   const [pendingProjectDelete, setPendingProjectDelete] = useState<ProjectChoice | null>(null);
   const [projectDeletePreview, setProjectDeletePreview] = useState<ProjectDeletionPreview | null>(null);
   const [projectDeleteError, setProjectDeleteError] = useState<string | null>(null);
-  const [projectThreadAction, setProjectThreadAction] = useState<"archive" | "delete">("archive");
+  const [projectThreadAction, setProjectThreadAction] = useState<"keep" | "archive" | "delete">("archive");
   const [projectLinkOpen, setProjectLinkOpen] = useState(false);
   const [projectLinkTarget, setProjectLinkTarget] = useState<ProjectChoice | null>(null);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
@@ -3343,6 +3346,16 @@ export function App() {
     setProjectMenuOpen(false);
     setProjectContextMenu(null);
     setProjectName("");
+    setRenamingProject(null);
+    setActionError(null);
+    setProjectCreateOpen(true);
+  }
+
+  function openProjectRename(project: ProjectChoice) {
+    setProjectMenuOpen(false);
+    setProjectContextMenu(null);
+    setRenamingProject(project);
+    setProjectName(project.name);
     setActionError(null);
     setProjectCreateOpen(true);
   }
@@ -3350,25 +3363,29 @@ export function App() {
   function closeCreateProjectDialog() {
     if (openingProjectId) return;
     setProjectCreateOpen(false);
+    setRenamingProject(null);
     setActionError(null);
   }
 
-  async function createTemporaryProject() {
+  async function saveProject() {
     if (openingProjectId) return;
     const name = projectName.trim();
     if (!name) return;
-    const projectId = `temp-${window.crypto.randomUUID()}`;
+    const projectId = renamingProject?.id ?? `temp-${window.crypto.randomUUID()}`;
     setOpeningProjectId(projectId);
     setActionError(null);
     try {
-      const project = await createProjectRequest({
+      const project = renamingProject ? await renameProjectRequest(projectId, name) : await createProjectRequest({
         id: projectId,
         name,
         workspacePath: null,
       });
-      setProjects((current) => [...current, project]);
+      setProjects((current) => renamingProject
+        ? current.map((candidate) => candidate.id === project.id ? project : candidate)
+        : [...current, project]);
       setProjectCreateOpen(false);
-      changeProject(project.id);
+      setRenamingProject(null);
+      if (!renamingProject) changeProject(project.id);
     } catch (error) {
       setActionError(errorMessage(error));
     } finally {
@@ -4098,6 +4115,11 @@ export function App() {
           style={{ left: projectContextMenu.x, top: projectContextMenu.y }}
         >
           <button className="context-menu-item" type="button" role="menuitem"
+            onClick={() => openProjectRename(projectContextMenu.project)}>
+            <span className="context-menu-icon" aria-hidden="true">✎</span>
+            <span className="context-menu-label">{text("重命名项目", "Rename project")}</span>
+          </button>
+          <button className="context-menu-item" type="button" role="menuitem"
             onClick={() => openProjectLink(projectContextMenu.project)}>
             <span className="context-menu-icon"><RelationIcon color="currentColor" size={16} /></span>
             <span className="context-menu-label">{text("关联 Codex 项目", "Link Codex project")}</span>
@@ -4140,13 +4162,13 @@ export function App() {
             aria-labelledby="project-create-title"
             onSubmit={(event) => {
               event.preventDefault();
-              void createTemporaryProject();
+              void saveProject();
             }}
             onKeyDown={(event) => {
               if (event.key === "Escape") closeCreateProjectDialog();
             }}
           >
-            <h2 id="project-create-title">{text("创建项目", "Create project")}</h2>
+            <h2 id="project-create-title">{renamingProject ? text("重命名项目", "Rename project") : text("创建项目", "Create project")}</h2>
             <label>
               <span>{text("项目名称", "Project name")}</span>
               <input
@@ -4173,8 +4195,8 @@ export function App() {
                 disabled={!projectName.trim() || openingProjectId !== null}
               >
                 {openingProjectId
-                  ? text("创建中…", "Creating…")
-                  : text("创建", "Create")}
+                  ? renamingProject ? text("保存中…", "Saving…") : text("创建中…", "Creating…")
+                  : renamingProject ? text("保存", "Save") : text("创建", "Create")}
               </button>
             </div>
           </form>
@@ -4220,6 +4242,8 @@ export function App() {
               <p>{text("Codex 项目和工作目录会保留，由你在 Codex 中手动删除。", "The Codex project and workspace are kept. Remove the Codex project manually in Codex.")}</p>
               {projectDeletePreview.threads.length > 0 && <fieldset disabled={deletingProjectId !== null}>
                 <legend>{text(`处理 ${projectDeletePreview.threads.length} 个议题绑定的 Codex 会话`, `Handle ${projectDeletePreview.threads.length} issue-linked Codex conversations`)}</legend>
+                <label><input type="radio" name="project-thread-action" value="keep" checked={projectThreadAction === "keep"}
+                  onChange={() => setProjectThreadAction("keep")} />{text("保留关联会话（保持现状）", "Keep linked conversations unchanged")}</label>
                 <label><input type="radio" name="project-thread-action" value="archive" checked={projectThreadAction === "archive"}
                   onChange={() => setProjectThreadAction("archive")} />{text("归档关联会话（可恢复）", "Archive linked conversations (recoverable)")}</label>
                 <label><input type="radio" name="project-thread-action" value="delete" checked={projectThreadAction === "delete"}
@@ -4228,7 +4252,9 @@ export function App() {
                   <strong>{thread.issueIdentifiers.join(", ")}</strong> <code>{thread.threadId}</code>
                   {thread.codexProjectKind === "remote" && <small>{thread.codexHostId}</small>}
                 </li>)}</ul>
-                <p>{text("只处理以上议题明确绑定的会话，同一 Codex 项目下的其他会话保留。", "Only these issue-linked conversations are handled. Other conversations in the Codex project are kept.")}</p>
+                <p>{projectThreadAction === "keep"
+                  ? text("Codex 中的会话及其当前状态会保留；Dashboard 内的聊天记录随项目删除。", "Codex conversations keep their current state; board chat history is removed with the Dashboard project.")
+                  : text("只处理以上议题明确绑定的会话，同一 Codex 项目下的其他会话保留。", "Only these issue-linked conversations are handled. Other conversations in the Codex project are kept.")}</p>
               </fieldset>}
             </> : <p>{projectDeleteError ? text("无法读取删除范围。", "Could not load the deletion preview.") : text("正在读取议题和关联会话…", "Loading issues and linked conversations…")}</p>}
             {projectDeleteError && <p role="alert">{projectDeleteError}</p>}

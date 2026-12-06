@@ -2403,6 +2403,15 @@ export function createTaskboardServer(options = {}) {
           throw new ApiError(400, "INVALID_PATH", "Project id contains invalid encoding");
         }
         validateProjectId(projectId);
+        if (request.method === "PATCH") {
+          const body = await readJson(request);
+          assertPlainObject(body);
+          assertAllowedKeys(body, new Set(["name"]));
+          const name = stringField(body.name, "name", { required: true, maxLength: 120 });
+          const project = database.renameProject(projectId, name);
+          events.emit("project.updated", { project });
+          return sendJson(response, 200, { project });
+        }
         if (request.method === "DELETE") {
           const body = request.headers["content-length"] === "0"
             || (!request.headers["content-length"] && !request.headers["transfer-encoding"])
@@ -2418,7 +2427,7 @@ export function createTaskboardServer(options = {}) {
           events.emit("project.deleted", { projectId });
           return sendEmpty(response, 204);
         }
-        return methodNotAllowed(response, ["DELETE"]);
+        return methodNotAllowed(response, ["PATCH", "DELETE"]);
       }
 
       const projectLabelsRoute = pathname.match(/^\/api\/projects\/([^/]+)\/labels$/);

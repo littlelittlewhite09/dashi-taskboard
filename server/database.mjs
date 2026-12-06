@@ -19,7 +19,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { DEFAULT_LABEL_NAMES, JIRA_PROJECT_ID } from "../shared/domain.mjs";
+import { DEFAULT_LABEL_NAMES, DEFAULT_PROJECT_ID, JIRA_PROJECT_ID } from "../shared/domain.mjs";
 
 const DEFAULT_PROJECT_LABELS_JSON = JSON.stringify(DEFAULT_LABEL_NAMES);
 const TASK_TREE_MAX_NODES = 1_000;
@@ -954,6 +954,15 @@ export class TaskboardDatabase {
       throw error;
     }
     return this.getProject(input.id);
+  }
+
+  renameProject(id, name) {
+    if (!this.getProject(id)) throw new ApiError(404, "PROJECT_NOT_FOUND", `Project '${id}' does not exist`);
+    if ([DEFAULT_PROJECT_ID, JIRA_PROJECT_ID].includes(id)) {
+      throw new ApiError(403, "PROJECT_RENAME_FORBIDDEN", "System projects cannot be renamed");
+    }
+    this.database.prepare("UPDATE projects SET name = ?, updated_at = ? WHERE id = ?").run(name, now(), id);
+    return this.getProject(id);
   }
 
   ensureJiraProject(name) {
