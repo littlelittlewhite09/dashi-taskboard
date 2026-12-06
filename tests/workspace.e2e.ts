@@ -2,7 +2,7 @@ import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 import { createIssue, createProject, expectLabels, openIssue, pick, setDate, tasks } from './helpers';
 
-test('project create, switch, delete empty project and reject deleting a populated project', async ({ app, screen }) => {
+test('project create, switch, preview and delete empty or populated projects', async ({ app, screen }) => {
   await app.open('/?lang=en');
   await createProject(screen, 'E2E project populated');
   await createIssue(screen, 'Project ownership issue');
@@ -13,18 +13,15 @@ test('project create, switch, delete empty project and reject deleting a populat
   await screen.getByRole('button', 'Switch project').tap();
   await screen.getByRole('menuitemradio', 'E2E project populated').secondaryTap();
   await screen.getByRole('menuitem', 'Delete project').tap();
-  // The dialog opens as a confirm; only after the server rejects the delete
-  // (PROJECT_NOT_EMPTY) does it turn into the "Cannot delete" variant.
   await screen.getByRole('alertdialog').getByRole('button', 'Delete project').tap();
-  await expect(screen.getByRole('button', 'Got it')).toBeVisible();
-  await screen.getByRole('button', 'Got it').tap();
+  await expect(screen.getByRole('alertdialog')).toBeHidden();
   await screen.getByRole('button', 'Switch project').tap();
   await screen.getByRole('menuitemradio', 'E2E project empty').secondaryTap();
   await screen.getByRole('menuitem', 'Delete project').tap();
   await screen.getByRole('button', 'Delete project').tap();
   await screen.getByRole('button', 'Switch project').tap();
   await expect(screen.getByRole('menuitemradio', 'E2E project empty')).toBeHidden();
-  await expect(screen.getByRole('menuitemradio', 'E2E project populated')).toBeVisible();
+  await expect(screen.getByRole('menuitemradio', 'E2E project populated')).toBeHidden();
 });
 
 test('search, status/priority/label filters and dashboard, board, list, gantt views', async ({ app, screen, browser }) => {

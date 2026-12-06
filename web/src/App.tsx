@@ -26,6 +26,8 @@ import {
   deleteArchivedTask as deleteArchivedTaskRequest,
   deleteProjectLabel as deleteProjectLabelRequest,
   deleteProject as deleteProjectRequest,
+  getProjectDeletionPreview,
+  type ProjectDeletionPreview,
   getAiChatCatalog,
   getCodexThreadProgress,
   getJiraConnection,
@@ -373,6 +375,7 @@ const EVENT_NAMES = [
   "attachment.created",
   "attachment.deleted",
   "project.created",
+  "project.deleted",
   "project.labels.updated",
   "project.readme.updated",
   "client-storage.updated",
@@ -658,8 +661,8 @@ function LocalRealtimeSync({
           || !eventProjectId
           || eventProjectId === selectedProjectId
         );
-      if (event.type === "project.created") {
-        scheduleRefresh({ projects: true });
+      if (event.type === "project.created" || event.type === "project.deleted") {
+        scheduleRefresh({ projects: true, tasks: event.type === "project.deleted" && affectsSelectedProject, projectId: eventProjectId });
         return;
       }
       if (event.type === "project.labels.updated") {
@@ -751,6 +754,7 @@ export function App() {
   const [localAiChatAvailable, setLocalAiChatAvailable] = useState(false);
   const [aiImportReadyProjectId, setAiImportReadyProjectId] = useState<string | null>(null);
   const [aiThreads, setAiThreads] = useState<AiChatThread[]>([]);
+  const [aiProjectDeletion, setAiProjectDeletion] = useState<{ projectId: string } | null>(null);
   const [aiOpenThreadRequest, setAiOpenThreadRequest] = useState<AiChatOpenThreadRequest | null>(null);
   const aiOpenThreadRequestSequenceRef = useRef(0);
   const handleAiOpenThreadRequestHandled = useCallback((requestId: number) => {
@@ -844,7 +848,11 @@ export function App() {
   const [jiraSyncing, setJiraSyncing] = useState(false);
   const [jiraError, setJiraError] = useState<string | null>(null);
   const [pendingProjectDelete, setPendingProjectDelete] = useState<ProjectChoice | null>(null);
-  const [projectDeleteIssueCount, setProjectDeleteIssueCount] = useState<number | null>(null);
+  const [projectDeletePreview, setProjectDeletePreview] = useState<ProjectDeletionPreview | null>(null);
+  const [projectDeleteError, setProjectDeleteError] = useState<string | null>(null);
+  const [projectThreadAction, setProjectThreadAction] = useState<"archive" | "delete">("archive");
+  const [projectLinkOpen, setProjectLinkOpen] = useState(false);
+  const [projectLinkTarget, setProjectLinkTarget] = useState<ProjectChoice | null>(null);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [deviceWorkspacePaths, setDeviceWorkspacePaths] = useState(readDeviceWorkspacePaths);
   const [projectCodexIdentities, setProjectCodexIdentities] = useState(readProjectCodexIdentities);
@@ -1042,19 +1050,18 @@ export function App() {
     }
 
     const savedIdentity = projectCodexIdentities[selectedProject.id];
-    if (savedIdentity?.codexProjectKind === "remote") {
+    if (savedIdentity) {
       const liveProject = hostContext?.projects?.find(
         (project) => project.id === savedIdentity.codexProjectId,
       );
       if (
-        liveProject?.projectKind !== "remote"
+        liveProject?.projectKind !== savedIdentity.codexProjectKind
         || liveProject.hostId !== savedIdentity.codexHostId
         || liveProject.workspacePath !== savedIdentity.workspacePath
       ) {
-        return { unavailableReason: text(
-          "已保存的 SSH 远程项目或主机当前不可用",
-          "The saved SSH remote project or host is not available",
-        ) };
+        return { unavailableReason: savedIdentity.codexProjectKind === "remote"
+          ? text("已保存的 SSH 远程项目或主机当前不可用", "The saved SSH remote project or host is not available")
+          : text("已关联的 Codex 项目或目录当前不可用", "The linked Codex project or workspace is not available") };
       }
       if (!manageTaskboardSkillPath) {
         return { unavailableReason: text(
@@ -1180,7 +1187,7 @@ export function App() {
     const seen = new Set<string>();
     const choices: ProjectChoice[] = [];
     for (const project of hostContext?.projects ?? []) {
-      if (!project.id || !project.name || seen.has(project.id)) continue;
+      if (!project.id || !project.name || seen.has(project.id) || !persistedById.has(project.id)) continue;
       seen.add(project.id);
       choices.push({
         id: project.id,
@@ -1190,14 +1197,14 @@ export function App() {
         issueCount: persistedById.get(project.id)?.issueCount ?? 0,
         inCodex: true,
         persisted: persistedById.has(project.id),
-        codexIdentity: project.workspacePath && project.projectKind && project.hostId
+        codexIdentity: projectCodexIdentities[project.id] ?? (project.workspacePath && project.projectKind && project.hostId
           ? {
               codexProjectId: project.id,
               codexProjectKind: project.projectKind,
               codexHostId: project.hostId,
               workspacePath: project.workspacePath,
             }
-          : null,
+          : null),
       });
     }
     for (const project of projects) {
@@ -1223,6 +1230,14 @@ export function App() {
       ...sortedChoices.filter((project) => project.issueCount === 0),
     ];
   }, [hostContext?.projects, projectCodexIdentities, projects, recentProjectIds, text]);
+  const codexProjectChoices: ProjectChoice[] = (hostContext?.projects ?? []).flatMap((project) => (
+    project.workspacePath && project.projectKind && project.hostId
+      ? [{ id: project.id, name: project.name, issueCount: 0, inCodex: true,
+          persisted: projects.some((candidate) => candidate.id === project.id),
+          codexIdentity: { codexProjectId: project.id, codexProjectKind: project.projectKind,
+            codexHostId: project.hostId, workspacePath: project.workspacePath } }]
+      : []
+  ));
   const projectMenuCandidates = projectChoices.filter(
     (project) => project.id !== GLOBAL_PROJECT_ID || project.issueCount > 0,
   );
@@ -2959,11 +2974,11 @@ export function App() {
     if (taskboardProjectId === GLOBAL_PROJECT_ID) return null;
     const taskboardProject = projects.find((project) => project.id === taskboardProjectId);
     const savedIdentity = projectCodexIdentities[taskboardProjectId];
-    if (savedIdentity?.codexProjectKind === "remote") {
+    if (savedIdentity) {
       const liveProject = hostContext?.projects?.find(
         (project) => project.id === savedIdentity.codexProjectId,
       );
-      return liveProject?.projectKind === "remote"
+      return liveProject?.projectKind === savedIdentity.codexProjectKind
         && liveProject.hostId === savedIdentity.codexHostId
         && liveProject.workspacePath === savedIdentity.workspacePath
         ? savedIdentity
@@ -3261,8 +3276,10 @@ export function App() {
         rememberDeviceWorkspacePath(project.id, choice.codexIdentity.workspacePath);
       }
       changeProject(project.id);
+      return project.id;
     } catch (error) {
       setActionError(errorMessage(error));
+      return null;
     } finally {
       setOpeningProjectId(null);
     }
@@ -3359,26 +3376,74 @@ export function App() {
     }
   }
 
-  function requestProjectDelete(project: ProjectChoice) {
+  async function requestProjectDelete(project: ProjectChoice) {
     setProjectMenuOpen(false);
     setProjectContextMenu(null);
-    setProjectDeleteIssueCount(null);
+    setProjectDeletePreview(null);
+    setProjectDeleteError(null);
+    setProjectThreadAction("archive");
     setPendingProjectDelete(project);
+    try { setProjectDeletePreview(await getProjectDeletionPreview(project.id)); }
+    catch (error) { setProjectDeleteError(errorMessage(error)); }
   }
 
   function closeProjectDeleteDialog() {
     if (deletingProjectId) return;
     setPendingProjectDelete(null);
-    setProjectDeleteIssueCount(null);
+    setProjectDeletePreview(null);
+    setProjectDeleteError(null);
+  }
+
+  async function pauseDashboardAutomation(project: ProjectChoice) {
+    const record = projectAutomationsRef.current[project.id];
+    if (!record || record.status !== "ACTIVE") return;
+    await sendAutomationRequest("pause", record, {
+      taskboardProjectId: project.id, codexProjectId: record.codexProjectId,
+      codexProjectKind: record.codexProjectKind, codexHostId: record.codexHostId,
+      workspacePath: record.workspacePath, projectName: project.name,
+      remoteProjects: codexProjectChoices.flatMap((choice) => choice.codexIdentity?.codexProjectKind === "remote"
+        && choice.codexIdentity.codexHostId === record.codexHostId ? [choice.codexIdentity] : []),
+      skillPath: manageTaskboardSkillPath,
+    }, record.automationId);
+    writeProjectAutomation(project.id, { ...record, status: "PAUSED", enabledByUser: false });
+  }
+
+  function openProjectLink(target: ProjectChoice | null = null) {
+    setProjectMenuOpen(false);
+    setProjectContextMenu(null);
+    setProjectLinkTarget(target);
+    setProjectLinkOpen(true);
+    setActionError(null);
+  }
+
+  async function linkCodexProject(choice: ProjectChoice) {
+    if (!projectLinkTarget) {
+      if (!await selectProject(choice)) return;
+    } else if (choice.codexIdentity) {
+      try {
+        const identity = choice.codexIdentity;
+        const previous = projectLinkTarget.codexIdentity ?? projectAutomationsRef.current[projectLinkTarget.id];
+        if (!previous || previous.codexProjectId !== identity.codexProjectId
+          || previous.codexProjectKind !== identity.codexProjectKind || previous.codexHostId !== identity.codexHostId
+          || previous.workspacePath !== identity.workspacePath) await pauseDashboardAutomation(projectLinkTarget);
+        const next = { ...projectCodexIdentities, [projectLinkTarget.id]: identity };
+        taskboardStorage.setItem(PROJECT_CODEX_IDENTITIES_KEY, JSON.stringify(next));
+        setProjectCodexIdentities(next);
+        rememberDeviceWorkspacePath(projectLinkTarget.id, identity.workspacePath);
+      } catch (error) { setActionError(errorMessage(error)); return; }
+    }
+    setProjectLinkOpen(false);
   }
 
   async function deletePendingProject() {
-    if (!pendingProjectDelete || deletingProjectId) return;
+    if (!pendingProjectDelete || !projectDeletePreview || deletingProjectId) return;
     const project = pendingProjectDelete;
     setDeletingProjectId(project.id);
     setActionError(null);
     try {
-      await deleteProjectRequest(project.id);
+      setProjectDeleteError(null);
+      await pauseDashboardAutomation(project);
+      await deleteProjectRequest(project.id, projectDeletePreview, projectThreadAction);
       setProjects((current) => current.filter((candidate) => candidate.id !== project.id));
       setRecentProjectIds((current) => {
         const next = current.filter((candidate) => candidate !== project.id);
@@ -3391,21 +3456,19 @@ export function App() {
         taskboardStorage.setItem(PROJECT_CODEX_IDENTITIES_KEY, JSON.stringify(next));
         return next;
       });
+      writeProjectAutomation(project.id, null);
+      setAiProjectDeletion({ projectId: project.id });
+      setTasks((current) => current.filter((task) => task.projectId !== project.id));
+      setArchivedTasks((current) => current.filter((task) => task.projectId !== project.id));
       setPendingProjectDelete(null);
-      setProjectDeleteIssueCount(null);
+      setProjectDeletePreview(null);
       if (selectedProjectId === project.id) changeProject(GLOBAL_PROJECT_ID);
       setAnnouncement(text(
         `已删除项目“${project.name}”`,
         `Deleted project “${project.name}”`,
       ));
     } catch (error) {
-      if (error instanceof ApiError && error.code === "PROJECT_NOT_EMPTY") {
-        const details = error.details as { issueCount: number };
-        setProjectDeleteIssueCount(details.issueCount);
-      } else {
-        setPendingProjectDelete(null);
-        setActionError(errorMessage(error));
-      }
+      setProjectDeleteError(errorMessage(error));
     } finally {
       setDeletingProjectId(null);
     }
@@ -3536,7 +3599,7 @@ export function App() {
                             role="menuitemradio"
                             aria-checked={project.id === selectedProjectId}
                             disabled={openingProjectId !== null}
-                            onContextMenu={project.id.startsWith("temp-") ? (event) => {
+                            onContextMenu={![GLOBAL_PROJECT_ID, "jira-my-tasks"].includes(project.id) ? (event) => {
                               event.preventDefault();
                               setProjectContextMenu({
                                 project,
@@ -3561,6 +3624,10 @@ export function App() {
                     </div>
                     <div className="project-menu-actions">
                       <div className="project-menu-divider" role="separator" />
+                      <button type="button" role="menuitem" onClick={() => openProjectLink()}>
+                        <RelationIcon className="project-avatar" color="currentColor" size={16} />
+                        <span>{text("从 Codex 项目添加", "Add from Codex project")}</span>
+                      </button>
                       <button
                         type="button"
                         role="menuitem"
@@ -4030,6 +4097,11 @@ export function App() {
           )}
           style={{ left: projectContextMenu.x, top: projectContextMenu.y }}
         >
+          <button className="context-menu-item" type="button" role="menuitem"
+            onClick={() => openProjectLink(projectContextMenu.project)}>
+            <span className="context-menu-icon"><RelationIcon color="currentColor" size={16} /></span>
+            <span className="context-menu-label">{text("关联 Codex 项目", "Link Codex project")}</span>
+          </button>
           <button
             className="context-menu-item is-danger"
             type="button"
@@ -4109,70 +4181,64 @@ export function App() {
         </div>
       )}
 
+      {projectLinkOpen && (
+        <div className="delete-backdrop" onPointerDown={(event) => {
+          if (event.target === event.currentTarget) setProjectLinkOpen(false);
+        }}>
+          <div className="delete-dialog" role="dialog" aria-modal="true" aria-labelledby="project-link-title">
+            <h2 id="project-link-title">{projectLinkTarget
+              ? text(`关联“${projectLinkTarget.name}”的 Codex 项目`, `Link a Codex project to “${projectLinkTarget.name}”`)
+              : text("从 Codex 项目添加", "Add from Codex project")}</h2>
+            <p>{text("Dashboard 项目独立保存，删除它不会删除 Codex 项目。", "Dashboard projects are stored independently. Deleting one keeps the Codex project.")}</p>
+            <div className="project-link-list">
+              {codexProjectChoices.map((choice) => <button className="button secondary" type="button"
+                key={choice.id} disabled={openingProjectId !== null} onClick={() => void linkCodexProject(choice)}>
+                <strong>{choice.name}</strong><small>{choice.codexIdentity?.workspacePath}</small>
+              </button>)}
+              {codexProjectChoices.length === 0 && <p>{text("请在独立桌面 App 或 Codex 内打开看板，以读取可关联的项目。", "Open the board in the desktop app or Codex to read available projects.")}</p>}
+            </div>
+            {actionErrorText && <p role="alert">{actionErrorText}</p>}
+            <div><button className="button secondary" type="button" onClick={() => setProjectLinkOpen(false)}>{text("取消", "Cancel")}</button></div>
+          </div>
+        </div>
+      )}
+
       {pendingProjectDelete && (
-        <div
-          className="delete-backdrop"
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget) closeProjectDeleteDialog();
-          }}
-        >
-          <div
-            className="delete-dialog"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="project-delete-title"
-            onKeyDown={(event) => {
+        <div className="delete-backdrop" onPointerDown={(event) => {
+          if (event.target === event.currentTarget) closeProjectDeleteDialog();
+        }}>
+          <div className="delete-dialog project-delete-dialog" role="alertdialog" aria-modal="true"
+            aria-labelledby="project-delete-title" onKeyDown={(event) => {
               if (event.key === "Escape") closeProjectDeleteDialog();
-            }}
-          >
-            {projectDeleteIssueCount === null ? (
-              <>
-                <h2 id="project-delete-title">{text(
-                  `删除项目“${pendingProjectDelete.name}”？`,
-                  `Delete project “${pendingProjectDelete.name}”?`,
-                )}</h2>
-                <p>{text(
-                  "仅空项目可以删除。删除后无法恢复。",
-                  "Only empty projects can be deleted. This cannot be undone.",
-                )}</p>
-                <div>
-                  <button
-                    className="button secondary"
-                    type="button"
-                    disabled={deletingProjectId !== null}
-                    onClick={closeProjectDeleteDialog}
-                  >
-                    {text("取消", "Cancel")}
-                  </button>
-                  <button
-                    className="button danger"
-                    type="button"
-                    disabled={deletingProjectId !== null}
-                    onClick={() => void deletePendingProject()}
-                  >
-                    {deletingProjectId
-                      ? text("删除中…", "Deleting…")
-                      : text("删除项目", "Delete project")}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <h2 id="project-delete-title">{text(
-                  `无法删除项目“${pendingProjectDelete.name}”`,
-                  `Cannot delete project “${pendingProjectDelete.name}”`,
-                )}</h2>
-                <p>{text(
-                  `该项目还有 ${projectDeleteIssueCount} 个议题（包含已归档议题）。请先移动或删除这些议题。`,
-                  `This project still has ${projectDeleteIssueCount} issues, including archived issues. Move or delete them first.`,
-                )}</p>
-                <div>
-                  <button className="button primary" type="button" onClick={closeProjectDeleteDialog}>
-                    {text("知道了", "Got it")}
-                  </button>
-                </div>
-              </>
-            )}
+            }}>
+            <h2 id="project-delete-title">{text(`删除项目“${pendingProjectDelete.name}”？`, `Delete project “${pendingProjectDelete.name}”?`)}</h2>
+            {projectDeletePreview ? <>
+              <p>{text(
+                `将永久删除此 Dashboard 项目及其 ${projectDeletePreview.issueCount} 个议题（含 ${projectDeletePreview.archivedIssueCount} 个已归档议题）、评论、附件和看板内聊天记录。`,
+                `Permanently delete this Dashboard project and its ${projectDeletePreview.issueCount} issues (${projectDeletePreview.archivedIssueCount} archived), comments, attachments and board chat history.`,
+              )}</p>
+              <p>{text("Codex 项目和工作目录会保留，由你在 Codex 中手动删除。", "The Codex project and workspace are kept. Remove the Codex project manually in Codex.")}</p>
+              {projectDeletePreview.threads.length > 0 && <fieldset disabled={deletingProjectId !== null}>
+                <legend>{text(`处理 ${projectDeletePreview.threads.length} 个议题绑定的 Codex 会话`, `Handle ${projectDeletePreview.threads.length} issue-linked Codex conversations`)}</legend>
+                <label><input type="radio" name="project-thread-action" value="archive" checked={projectThreadAction === "archive"}
+                  onChange={() => setProjectThreadAction("archive")} />{text("归档关联会话（可恢复）", "Archive linked conversations (recoverable)")}</label>
+                <label><input type="radio" name="project-thread-action" value="delete" checked={projectThreadAction === "delete"}
+                  onChange={() => setProjectThreadAction("delete")} />{text("永久删除关联会话（无法恢复）", "Permanently delete linked conversations")}</label>
+                <ul className="project-delete-threads">{projectDeletePreview.threads.map((thread) => <li key={`${thread.codexHostId}:${thread.threadId}`}>
+                  <strong>{thread.issueIdentifiers.join(", ")}</strong> <code>{thread.threadId}</code>
+                  {thread.codexProjectKind === "remote" && <small>{thread.codexHostId}</small>}
+                </li>)}</ul>
+                <p>{text("只处理以上议题明确绑定的会话，同一 Codex 项目下的其他会话保留。", "Only these issue-linked conversations are handled. Other conversations in the Codex project are kept.")}</p>
+              </fieldset>}
+            </> : <p>{projectDeleteError ? text("无法读取删除范围。", "Could not load the deletion preview.") : text("正在读取议题和关联会话…", "Loading issues and linked conversations…")}</p>}
+            {projectDeleteError && <p role="alert">{projectDeleteError}</p>}
+            <div>
+              <button className="button secondary" type="button" disabled={deletingProjectId !== null} onClick={closeProjectDeleteDialog}>{text("取消", "Cancel")}</button>
+              {projectDeleteError && <button className="button secondary" type="button" disabled={deletingProjectId !== null}
+                onClick={() => void requestProjectDelete(pendingProjectDelete)}>{text("重新读取", "Reload preview")}</button>}
+              <button className="button danger" type="button" disabled={!projectDeletePreview || deletingProjectId !== null}
+                onClick={() => void deletePendingProject()}>{deletingProjectId ? text("删除中…", "Deleting…") : text("删除项目", "Delete project")}</button>
+            </div>
           </div>
         </div>
       )}
@@ -4292,6 +4358,7 @@ export function App() {
             issueId={detailTaskId}
             codexProjectIdentity={selectedCodexProjectIdentity}
             onThreadsChange={setAiThreads}
+            projectDeletion={aiProjectDeletion}
             openThreadRequest={aiOpenThreadRequest}
             onOpenThreadRequestHandled={handleAiOpenThreadRequestHandled}
           />

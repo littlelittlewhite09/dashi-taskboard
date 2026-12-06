@@ -519,9 +519,30 @@ export async function deleteProjectLabel(projectId: string, label: string): Prom
   return data.project;
 }
 
-export async function deleteProject(projectId: string): Promise<void> {
+export interface ProjectDeletionPreview {
+  projectId: string;
+  projectName: string;
+  issueCount: number;
+  archivedIssueCount: number;
+  threads: Array<{ threadId: string; codexHostId: string; codexProjectKind: "local" | "remote"; issueIdentifiers: string[] }>;
+  version: string;
+  dataVersion?: string;
+}
+
+export function getProjectDeletionPreview(projectId: string): Promise<ProjectDeletionPreview> {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/deletion-preview`);
+}
+
+export async function deleteProject(projectId: string, preview: ProjectDeletionPreview, action: "archive" | "delete"): Promise<void> {
+  if (preview.threads.length > 0) {
+    await request(`/api/local/projects/${encodeURIComponent(projectId)}/conversations`, {
+      method: "POST",
+      body: JSON.stringify({ action, version: preview.version }),
+    });
+  }
   await request(`/api/projects/${encodeURIComponent(projectId)}`, {
     method: "DELETE",
+    body: JSON.stringify({ version: preview.dataVersion ?? preview.version }),
   });
 }
 

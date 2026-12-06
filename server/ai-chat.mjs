@@ -208,6 +208,19 @@ export class AiChatService {
     return this.database.listAiChatThreads();
   }
 
+  assertProjectIdle(projectId) {
+    if (this.listThreads().some((thread) => thread.origin.projectId === projectId && this.#threadIsActive(thread))) {
+      throw new ApiError(409, "THREAD_BUSY", "This project has a running conversation. Stop it before deleting the project.");
+    }
+  }
+
+  async manageBoundThreads(threads, action) {
+    for (const thread of threads) {
+      const { appServer } = this.#runtimeForTarget(thread);
+      await appServer.request(`thread/${action}`, { threadId: thread.threadId });
+    }
+  }
+
   getThread(threadId) {
     const thread = this.database.getAiChatThread(threadId);
     if (!thread) {

@@ -9792,3 +9792,12 @@ kbd {
 .issue-list-tree-item > .issue-tree { margin: 0 24px 8px; }
 .issue-bulk-toolbar { position: fixed; z-index: 150; bottom: 24px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; padding: 12px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text-primary); box-shadow: 0 8px 32px #0003; font-size: 13px; white-space: nowrap; }
 .issue-bulk-toolbar button, .issue-bulk-toolbar select { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
+
+.project-link-list { flex-direction: column; max-height: 50vh; overflow-y: auto; }
+.project-link-list .button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
+.project-link-list small { overflow-wrap: anywhere; }
+.project-delete-dialog fieldset { margin: 16px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.project-delete-dialog fieldset label { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+.project-delete-dialog fieldset input { width: auto; }
+.project-delete-threads { max-height: 160px; overflow-y: auto; padding-left: 20px; font-size: 12px; }
+.project-delete-threads code { overflow-wrap: anywhere; }

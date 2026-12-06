@@ -7,6 +7,7 @@ import {
   parseCloudProjectReadmeSave as parseProjectReadmeSave,
 } from "../../shared/task-input.mjs";
 import { taskRelationsQuery, taskRelationsFromRows } from "../../shared/task-relations.mjs";
+import { projectDeletionPreview } from "../../shared/project-deletion.mjs";
 import {
   commentConversationTitle,
   agentSessionFromRow,
@@ -1046,26 +1047,39 @@ async function deleteProjectLabel(env, projectId, label) {
   return getProject(env, projectId);
 }
 
-async function deleteProject(env, id) {
-  const project = await getProject(env, id);
-  if (!project) {
-    throw new ApiError(404, "PROJECT_NOT_FOUND", `Project '${id}' does not exist`);
+async function getProjectDeletionPreview(env, id) {
+  const tasks = await env.DB.prepare("SELECT * FROM tasks WHERE project_id = ? ORDER BY id").bind(id).all();
+  const comments = await env.DB.prepare(`SELECT comments.* FROM comments JOIN tasks ON tasks.id = comments.task_id
+    WHERE tasks.project_id = ? ORDER BY comments.id`).bind(id).all();
+  return projectDeletionPreview(await getProject(env, id), tasks.results, comments.results);
+}
+
+async function deleteProject(env, id, version) {
+  const preview = await getProjectDeletionPreview(env, id);
+  if (version === undefined && preview.issueCount > 0) {
+    throw new ApiError(409, "PROJECT_NOT_EMPTY", "Confirm the project deletion preview first", { issueCount: preview.issueCount });
   }
-  if (!id.startsWith("temp-")) {
-    throw new ApiError(403, "PROJECT_DELETE_FORBIDDEN", "Only manually created projects can be deleted");
+  if (version !== undefined && version !== preview.version) {
+    throw new ApiError(409, "VERSION_CONFLICT", "Project changed. Review the deletion preview again.");
   }
-  const result = await env.DB.prepare(`
-    DELETE FROM projects
-    WHERE id = ?
-      AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = ?)
-  `).bind(id, id).run();
-  if (!changed(result)) {
-    const issueCount = Number(await env.DB.prepare(`
-      SELECT COUNT(*) AS issue_count FROM tasks WHERE project_id = ?
-    `).bind(id).first("issue_count"));
-    throw new ApiError(409, "PROJECT_NOT_EMPTY", "Project still contains issues", { issueCount });
-  }
-  return project;
+  const versionSql = `(SELECT json_array(projects.id, projects.name,
+    json((SELECT COALESCE(json_group_array(json_array(id, version)), '[]') FROM
+      (SELECT id, version FROM tasks WHERE project_id = projects.id ORDER BY id))),
+    json((SELECT COALESCE(json_group_array(json_array(id, version)), '[]') FROM
+      (SELECT comments.id, comments.version FROM comments JOIN tasks ON tasks.id = comments.task_id
+        WHERE tasks.project_id = projects.id ORDER BY comments.id))), json('[]'))
+    FROM projects WHERE projects.id = ?)`;
+  const expected = version ?? preview.version;
+  const results = await env.DB.batch([
+    env.DB.prepare(`SELECT id FROM attachments WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?)
+      UNION SELECT id FROM project_readme_attachments WHERE project_id = ?`).bind(id, id),
+    env.DB.prepare(`DELETE FROM tasks WHERE project_id = ? AND ? = ${versionSql}`).bind(id, expected, id),
+    env.DB.prepare(`DELETE FROM projects WHERE id = ? AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = ?)
+      AND ((? > 0 AND changes() = ?) OR (? = 0 AND ? = ${versionSql}))`)
+      .bind(id, id, preview.issueCount, preview.issueCount, preview.issueCount, expected, id),
+  ]);
+  if (!changed(results[2])) throw new ApiError(409, "VERSION_CONFLICT", "Project changed. Review the deletion preview again.");
+  await Promise.all(results[0].results.map((attachment) => env.ATTACHMENTS.delete(attachment.id)));
 }
 
 async function listTasks(env, filters) {
@@ -2538,6 +2552,10 @@ async function routeApi(request, env, actor, url) {
     return json(200, { changed: revision > since, revision });
   }
 
+  if (/^\/api\/local\/projects\/[^/]+\/conversations$/.test(pathname)) {
+    throw new ApiError(409, "LOCAL_COMPANION_REQUIRED", "Manage Codex conversations through the local Taskboard app");
+  }
+
   if (
     pathname === "/api/device-workspaces"
     || /^\/api\/projects\/[^/]+\/development-contexts$/.test(pathname)
@@ -2572,12 +2590,22 @@ async function routeApi(request, env, actor, url) {
     methodNotAllowed(["GET", "POST"]);
   }
 
+  const projectDeletionPreviewMatch = pathname.match(/^\/api\/projects\/([^/]+)\/deletion-preview$/);
+  if (projectDeletionPreviewMatch) {
+    requireNoQuery(url, "Project routes");
+    if (request.method !== "GET") methodNotAllowed(["GET"]);
+    return json(200, await getProjectDeletionPreview(env, validateProjectId(decodePathPart(projectDeletionPreviewMatch[1], "Project id"))));
+  }
+
   const projectMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
   if (projectMatch) {
     requireNoQuery(url, "Project routes");
     const projectId = validateProjectId(decodePathPart(projectMatch[1], "Project id"));
     if (request.method !== "DELETE") methodNotAllowed(["DELETE"]);
-    await deleteProject(env, projectId);
+    const body = request.body ? await readJson(request) : {};
+    assertPlainObject(body);
+    assertAllowedKeys(body, new Set(["version"]));
+    await deleteProject(env, projectId, body.version);
     return empty(204);
   }
 
