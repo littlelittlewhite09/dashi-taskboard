@@ -54,7 +54,7 @@ import {
   assigneeTargetForActor,
 } from "./actors";
 import { getDesktopHostContext, requestDesktopAutomation } from "./api";
-import { hierarchyTasks, rootIssues } from "./issueHierarchy";
+import { descendantTasks, hierarchyTasks, rootIssues } from "./issueHierarchy";
 import { IssueSelectionProvider } from "./components/IssueSelection";
 import { BoardColumn } from "./components/BoardColumn";
 import type { AiChatOpenThreadRequest } from "./components/AiChat";
@@ -2599,6 +2599,19 @@ export function App() {
     });
   }
 
+  async function updateDescendantStatuses(task: Task, status: TaskStatus) {
+    const updates: Array<{ previous: Task; updated: Task }> = [];
+    for (const child of descendantTasks(task, tasksRef.current)) {
+      if (child.status === status) continue;
+      const updated = await updateTaskRequest(child, { status });
+      updates.push({ previous: child, updated });
+      setTasks((current) => sortTasks(current.map((candidate) =>
+        candidate.id === updated.id ? updated : candidate,
+      )));
+    }
+    return updates;
+  }
+
   async function moveTask(
     task: Task,
     status: TaskStatus,
@@ -2660,11 +2673,13 @@ export function App() {
       setTasks((current) => sortTasks(current.map((candidate) =>
         candidate.id === moved.id ? moved : candidate,
       )));
+      const descendants = statusChanged ? await updateDescendantStatuses(task, status) : [];
       pushUndo(null, async () => {
         const candidate = tasksRef.current.find((current) => current.id === moved.id);
         const current = candidate && candidate.version >= moved.version ? candidate : moved;
         const restored = await moveTaskRequest(current, previous.status, previous.sortOrder);
         setTasks((tasks) => sortTasks(tasks.map((item) => item.id === restored.id ? restored : item)));
+        for (const child of descendants) await restoreTaskDetails(child.previous, child.updated);
       });
     } catch (error) {
       setTasks((current) => sortTasks(current.map((candidate) =>
@@ -2733,11 +2748,17 @@ export function App() {
       setTasks((current) => sortTasks(current.map((candidate) =>
         candidate.id === updated.id ? updated : candidate,
       )));
+      const descendants = changes.status === undefined
+        ? []
+        : await updateDescendantStatuses(task, changes.status);
       const previousAssigneeTarget = assigneeTargetForActor(previous.assignee, currentUser);
       if (!assigneeTarget || previousAssigneeTarget) {
         pushUndo(
           null,
-          () => restoreTaskDetails(previous, updated, previousAssigneeTarget),
+          async () => {
+            await restoreTaskDetails(previous, updated, previousAssigneeTarget);
+            for (const child of descendants) await restoreTaskDetails(child.previous, child.updated);
+          },
         );
       }
       return updated;

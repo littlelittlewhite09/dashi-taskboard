@@ -1,5 +1,20 @@
 import type { Task, TaskRelationSummary } from "./types";
 
+export function descendantTasks(task: Task, tasks: Task[]): Task[] {
+  const byId = new Map(tasks.map((candidate) => [candidate.id, candidate]));
+  const descendants: Task[] = [];
+  const seen = new Set([task.id]);
+  const queue = [...task.relations.subIssues];
+  for (const child of queue) {
+    const current = byId.get(child.id);
+    if (!current || seen.has(current.id)) continue;
+    seen.add(current.id);
+    descendants.push(current);
+    queue.push(...current.relations.subIssues);
+  }
+  return descendants;
+}
+
 export function hierarchyTasks(matches: Task[], tasks: Task[]): Task[] {
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const visible = new Set(matches.map((task) => task.id));

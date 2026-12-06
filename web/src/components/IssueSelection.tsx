@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { taskStatusLabel, useTaskboardI18n } from "../i18n";
 import { TASK_STATUSES, type Task, type TaskDraft, type TaskStatus } from "../types";
+import { descendantTasks } from "../issueHierarchy";
 
 const IssueSelectionContext = createContext<{
   tasks: Task[];
@@ -50,10 +51,13 @@ export function IssueSelectionProvider({ scope, tasks, visibleTasks, onUpdate, c
   async function changeStatus(status: TaskStatus) {
     setBusy(true);
     try {
-      for (const task of selectedTasks) {
-        if (task.status !== status) await onUpdate(task, { status });
+      const covered = new Set(selectedTasks.flatMap((task) => descendantTasks(task, tasks).map((child) => child.id)));
+      for (const task of selectedTasks.filter((candidate) => !covered.has(candidate.id))) {
+        await onUpdate(task, { status });
         setSelected((current) => {
-          const next = new Set(current); next.delete(task.id); return next;
+          const next = new Set(current);
+          for (const id of selectionWithDescendants(tasks, [task.id])) next.delete(id);
+          return next;
         });
       }
     } catch {
