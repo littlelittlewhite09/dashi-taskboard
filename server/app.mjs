@@ -1541,10 +1541,14 @@ export function createTaskboardServer(options = {}) {
       }
       let resolvedWorkspace;
       try {
-        const desktopWorkspace = desktopWorkspaces[codexTarget?.codexProjectId ?? projectId];
-        resolvedWorkspace = desktopWorkspace
+        const codexProjectId = codexTarget?.codexProjectId ?? projectId;
+        const codexWorkspace = desktopWorkspaces[codexProjectId]
+          ?? (codexTarget?.codexProjectKind === "local"
+            ? (await readCodexProjectWorkspaces(resolved.codexStatePath))[codexProjectId]
+            : undefined);
+        resolvedWorkspace = codexWorkspace
           ? await resolveMappedAiWorkspace(projectId, database.getProject(projectId), {
-              [projectId]: desktopWorkspace,
+              [projectId]: codexWorkspace,
             })
           : await resolveAiWorkspace(projectId, resolved.codexStatePath, database);
       } catch (error) {
