@@ -1,4 +1,5 @@
 import { ApiError } from "../shared/api-fields.mjs";
+import { projectDeletionPreview } from "../shared/project-deletion.mjs";
 import { taskRelationsQuery, taskRelationsFromRows } from "../shared/task-relations.mjs";
 import {
   commentConversationTitle,
@@ -18,7 +19,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { DEFAULT_LABEL_NAMES, JIRA_PROJECT_ID } from "../shared/domain.mjs";
+import { DEFAULT_LABEL_NAMES, DEFAULT_PROJECT_ID, JIRA_PROJECT_ID } from "../shared/domain.mjs";
 
 const DEFAULT_PROJECT_LABELS_JSON = JSON.stringify(DEFAULT_LABEL_NAMES);
 const TASK_TREE_MAX_NODES = 1_000;
@@ -955,6 +956,15 @@ export class TaskboardDatabase {
     return this.getProject(input.id);
   }
 
+  renameProject(id, name) {
+    if (!this.getProject(id)) throw new ApiError(404, "PROJECT_NOT_FOUND", `Project '${id}' does not exist`);
+    if ([DEFAULT_PROJECT_ID, JIRA_PROJECT_ID].includes(id)) {
+      throw new ApiError(403, "PROJECT_RENAME_FORBIDDEN", "System projects cannot be renamed");
+    }
+    this.database.prepare("UPDATE projects SET name = ?, updated_at = ? WHERE id = ?").run(name, now(), id);
+    return this.getProject(id);
+  }
+
   ensureJiraProject(name) {
     const timestamp = now();
     this.database.prepare(`
@@ -1163,26 +1173,40 @@ export class TaskboardDatabase {
     }
   }
 
-  deleteProject(id) {
-    const project = this.getProject(id);
-    if (!project) {
-      throw new ApiError(404, "PROJECT_NOT_FOUND", `Project '${id}' does not exist`);
+  getProjectDeletionPreview(id) {
+    return projectDeletionPreview(this.getProject(id),
+      this.database.prepare("SELECT * FROM tasks WHERE project_id = ? ORDER BY id").all(id),
+      this.database.prepare(`SELECT comments.* FROM comments JOIN tasks ON tasks.id = comments.task_id
+        WHERE tasks.project_id = ? ORDER BY comments.id`).all(id),
+      this.listAiChatThreads().filter((thread) => thread.origin.projectId === id));
+  }
+
+  deleteProjectAiChatThreads(id) {
+    this.database.prepare("DELETE FROM ai_chat_threads WHERE origin_project_id = ?").run(id);
+  }
+
+  deleteProject(id, version) {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const preview = this.getProjectDeletionPreview(id);
+      if (version === undefined && preview.issueCount > 0) {
+        throw new ApiError(409, "PROJECT_NOT_EMPTY", "Confirm the project deletion preview first", { issueCount: preview.issueCount });
+      }
+      if (version !== undefined && version !== preview.version) {
+        throw new ApiError(409, "VERSION_CONFLICT", "Project changed. Review the deletion preview again.");
+      }
+      const attachmentIds = this.database.prepare(`SELECT id FROM attachments WHERE task_id IN
+        (SELECT id FROM tasks WHERE project_id = ?) UNION SELECT id FROM project_readme_attachments
+        WHERE project_id = ?`).all(id, id).map((row) => row.id);
+      this.deleteProjectAiChatThreads(id);
+      this.database.prepare("DELETE FROM tasks WHERE project_id = ?").run(id);
+      this.database.prepare("DELETE FROM projects WHERE id = ?").run(id);
+      this.database.exec("COMMIT");
+      return { preview, attachmentIds };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
     }
-    if (!id.startsWith("temp-")) {
-      throw new ApiError(403, "PROJECT_DELETE_FORBIDDEN", "Only manually created projects can be deleted");
-    }
-    const result = this.database.prepare(`
-      DELETE FROM projects
-      WHERE id = ?
-        AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = ?)
-    `).run(id, id);
-    if (result.changes !== 1) {
-      const issueCount = Number(this.database.prepare(`
-        SELECT COUNT(*) AS issue_count FROM tasks WHERE project_id = ?
-      `).get(id).issue_count);
-      throw new ApiError(409, "PROJECT_NOT_EMPTY", "Project still contains issues", { issueCount });
-    }
-    return project;
   }
 
   getProject(id) {

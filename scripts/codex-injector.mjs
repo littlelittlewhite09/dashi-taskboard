@@ -1127,12 +1127,6 @@ async function openAttachment(request) {
   return { opened: true, localPath: attachmentPath };
 }
 
-let automationClientSourcePromise;
-function loadAutomationClientSource() {
-  automationClientSourcePromise ??= readFile(new URL("./capnweb-dist.js", import.meta.url), "utf8");
-  return automationClientSourcePromise;
-}
-
 async function requestNativeCodexAutomation(cdp, executionContextId, method, params) {
   const operation = {
     "list-automations": "list",
@@ -1140,19 +1134,19 @@ async function requestNativeCodexAutomation(cdp, executionContextId, method, par
     "automation-update": "update",
   }[method];
   if (!operation) throw new Error(`Unsupported Codex automation method: ${method}`);
-  const clientSource = await loadAutomationClientSource();
   const evaluation = await cdp.send("Runtime.evaluate", {
     expression: `(async () => {
-      const clientSource = ${JSON.stringify(clientSource)};
       const operation = ${JSON.stringify(operation)};
       const params = ${JSON.stringify(params)};
       try {
-        const factory = new Function(clientSource + "\\nreturn { newMessagePortRpcSession };");
-        const { newMessagePortRpcSession } = factory();
-        const channel = new MessageChannel();
-        window.postMessage({ type: "connect-app-host", port: channel.port2 }, "*", [channel.port2]);
-        const host = newMessagePortRpcSession(channel.port1);
-        const service = host?.services?.localAutomations;
+        // A second app-host connection replaces the native AppView and clears its readiness.
+        const entryUrl = Array.from(document.querySelectorAll('script[type="module"][src]')).at(-1)?.src;
+        if (!entryUrl) throw new Error("无法定位 Codex 原生模块入口");
+        const { __webpack_require__: require } = await import(entryUrl);
+        const nativeHost = Object.values(require.c).map((module) => module.exports).find((exports) => (
+          exports && Object.hasOwn(exports, "appHost") && Object.hasOwn(exports, "appServices")
+        ));
+        const service = nativeHost?.appServices?.localAutomations;
         if (!service || typeof service[operation] !== "function") {
           return { ok: false, error: "当前 Codex 版本没有提供原生自动任务服务" };
         }
@@ -2553,6 +2547,29 @@ async function sendHostResponse(cdp, executionContextId, response) {
   });
 }
 
+async function runTaskboardAutomation(cdp, request) {
+  const rpc = (method, body) => requestCodexAutomationViaCdp(
+    cdp,
+    undefined,
+    method,
+    body,
+  );
+  if (request.operation === "list") {
+    const stored = await reconcileStoredAutomationPolicy(
+      request,
+      rpc,
+    );
+    return stored ?? (
+      request.codexProjectKind === "remote"
+        ? { items: [] }
+        : reconcileTaskboardAutomation(request, rpc)
+    );
+  }
+  return request.operation === "apply-policy"
+    ? updateAndApplyQuotaPolicy(request, rpc)
+    : reconcileTaskboardAutomation(request, rpc);
+}
+
 function installTaskboardHostBinding(
   cdp,
   supervisor,
@@ -2613,30 +2630,7 @@ function installTaskboardHostBinding(
       ),
       openExternal: openExternalUrl,
       openAttachment,
-      runAutomation: (request) => (
-        (async () => {
-          const rpc = (method, body) => requestCodexAutomationViaCdp(
-            cdp,
-            undefined,
-            method,
-            body,
-          );
-          if (request.operation === "list") {
-            const stored = await reconcileStoredAutomationPolicy(
-              request,
-              rpc,
-            );
-            return stored ?? (
-              request.codexProjectKind === "remote"
-                ? { items: [] }
-                : reconcileTaskboardAutomation(request, rpc)
-            );
-          }
-          return request.operation === "apply-policy"
-            ? updateAndApplyQuotaPolicy(request, rpc)
-            : reconcileTaskboardAutomation(request, rpc);
-        })()
-      ),
+      runAutomation: (request) => runTaskboardAutomation(cdp, request),
       startConversation: (request) => (
         getOrStartTaskConversation(cdp, undefined, request)
       ),
@@ -3215,6 +3209,20 @@ async function main() {
       || typeof message.method !== "string"
     ) throw new Error("Invalid Codex host request");
     const connection = await codexConnectionForHost(message.hostId);
+    if (message.method === "taskboard/desktop-context") {
+      const result = await connection.send("Runtime.evaluate", {
+        expression: "window.__codexTaskboardInjection__.readContext()",
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (result.exceptionDetails) throw new Error("无法读取 Codex 项目上下文");
+      return result.result.value;
+    }
+    if (message.method === "taskboard/desktop-automation") {
+      const request = parseTaskboardAutomationHostRequest(message.params);
+      if (!request) throw new Error("Invalid desktop automation request");
+      return runTaskboardAutomation(connection, request);
+    }
     return requestCodexAppServerViaCdp(
       connection,
       undefined,

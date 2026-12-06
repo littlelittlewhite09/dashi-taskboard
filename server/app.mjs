@@ -33,6 +33,8 @@ import {
 } from "../shared/domain.mjs";
 import { resolveCodexExecutable } from "../shared/codex-executable.mjs";
 import { withoutTaskboardLauncherEnvironment } from "../shared/codex-environment.mjs";
+import { CodexHostAppServer } from "./codex-app-server.mjs";
+import { parseTaskboardAutomationHostRequest } from "../shared/taskboard-automation.mjs";
 import { AiChatService } from "./ai-chat.mjs";
 import {
   resolveAiWorkspace,
@@ -47,6 +49,7 @@ import {
   isLocalCompanionRoute,
 } from "./cloud-proxy.mjs";
 import { TaskboardDatabase } from "./database.mjs";
+import { withLocalAiDeletionPreview } from "../shared/project-deletion.mjs";
 import { createJiraConfigStore } from "./jira-config.mjs";
 import { createJiraIntegration } from "./jira-integration.mjs";
 import { ProjectSummaryService } from "./project-summary.mjs";
@@ -1385,6 +1388,8 @@ export function createTaskboardServer(options = {}) {
   const routePrefix = resolved.instanceToken ? `/${resolved.instanceToken}` : "";
   const database = new TaskboardDatabase(resolved.databasePath);
   const events = new EventHub();
+  const desktopHost = new CodexHostAppServer({ hostId: "local" });
+  let desktopWorkspaces = {};
   let clientStorageWrite = Promise.resolve();
 
   async function readClientStorage() {
@@ -1505,6 +1510,14 @@ export function createTaskboardServer(options = {}) {
     return payload;
   }
 
+  async function projectDeletionPreviewForConfig(projectId, config) {
+    if (!config?.remoteUrl) return database.getProjectDeletionPreview(projectId);
+    return withLocalAiDeletionPreview(
+      await readCloudJson(`/api/projects/${encodeURIComponent(projectId)}/deletion-preview`),
+      database.listAiChatThreads(),
+    );
+  }
+
   async function resolveAiChatContext(projectId, issueId, codexTarget) {
     const config = await cloudConfig.read();
     if (!config.remoteUrl) {
@@ -1528,11 +1541,16 @@ export function createTaskboardServer(options = {}) {
       }
       let resolvedWorkspace;
       try {
-        resolvedWorkspace = await resolveAiWorkspace(
-          projectId,
-          resolved.codexStatePath,
-          database,
-        );
+        const codexProjectId = codexTarget?.codexProjectId ?? projectId;
+        const codexWorkspace = desktopWorkspaces[codexProjectId]
+          ?? (codexTarget?.codexProjectKind === "local"
+            ? codexTarget.workspacePath
+            : undefined);
+        resolvedWorkspace = codexWorkspace
+          ? await resolveMappedAiWorkspace(projectId, database.getProject(projectId), {
+              [projectId]: codexWorkspace,
+            })
+          : await resolveAiWorkspace(projectId, resolved.codexStatePath, database);
       } catch (error) {
         if (
           !(error instanceof ApiError)
@@ -1893,6 +1911,29 @@ export function createTaskboardServer(options = {}) {
           [threadId, await readCodexSessionState(threadId)]
         )));
         return sendJson(response, 200, { progress: Object.fromEntries(entries) });
+      }
+
+      if (pathname === "/api/local/desktop-context" || pathname === "/api/local/desktop-automation") {
+        if (!resolved.instanceToken || !process.connected) {
+          throw new ApiError(503, "DESKTOP_HOST_UNAVAILABLE", "请先启动 Codex Taskboard 桌面 App");
+        }
+        if (pathname === "/api/local/desktop-context") {
+          if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+          const context = await desktopHost.request("taskboard/desktop-context", {});
+          desktopWorkspaces = Object.fromEntries((context.projects ?? [])
+            .filter((project) => project.projectKind === "local" && project.workspacePath)
+            .map((project) => [project.id, project.workspacePath]));
+          return sendJson(response, 200, context);
+        }
+        if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+        const body = await readJson(request);
+        assertPlainObject(body);
+        const automation = parseTaskboardAutomationHostRequest({
+          ...body, id: randomUUID(), action: "automation", skillPath: resolved.skillPath,
+        });
+        if (!automation) throw new ApiError(400, "INVALID_AUTOMATION", "Invalid automation request");
+        const result = await desktopHost.request("taskboard/desktop-automation", automation);
+        return sendJson(response, 200, { ...result, ok: true, requestId: automation.requestId });
       }
 
       if (pathname === "/api/local/host-runtime") {
@@ -2275,7 +2316,7 @@ export function createTaskboardServer(options = {}) {
           throw new ApiError(400, "UNKNOWN_QUERY_PARAMETER", "GET /api/device-workspaces does not accept query parameters");
         }
         return sendJson(response, 200, {
-          workspaces: await readCodexProjectWorkspaces(resolved.codexStatePath),
+          workspaces: { ...await readCodexProjectWorkspaces(resolved.codexStatePath), ...desktopWorkspaces },
         });
       }
 
@@ -2286,12 +2327,51 @@ export function createTaskboardServer(options = {}) {
         if (currentCloudConfig.remoteUrl) {
           assertLoopbackRequest(request);
           if (!isLocalCompanionRoute(pathname)) {
+            const previewMatch = pathname.match(/^\/api\/projects\/([^/]+)\/deletion-preview$/);
+            if (previewMatch && request.method === "GET") {
+              return sendJson(response, 200, await projectDeletionPreviewForConfig(
+                validateProjectId(decodeURIComponent(previewMatch[1])), currentCloudConfig));
+            }
+            const deleteMatch = request.method === "DELETE" && pathname.match(/^\/api\/projects\/([^/]+)$/);
+            if (deleteMatch) {
+              const projectId = validateProjectId(decodeURIComponent(deleteMatch[1]));
+              aiChat.assertProjectIdle(projectId);
+              const upstream = await cloudProxy.forward(toFetchRequest(request));
+              if (upstream.ok) database.deleteProjectAiChatThreads(projectId);
+              return sendFetchResponse(response, upstream);
+            }
             return sendFetchResponse(
               response,
               await cloudProxy.forward(toFetchRequest(request)),
             );
           }
         }
+      }
+
+      const projectConversationsRoute = pathname.match(/^\/api\/local\/projects\/([^/]+)\/conversations$/);
+      if (projectConversationsRoute) {
+        if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+        const projectId = validateProjectId(decodeURIComponent(projectConversationsRoute[1]));
+        const body = await readJson(request);
+        assertPlainObject(body);
+        assertAllowedKeys(body, new Set(["action", "version"]));
+        if (!["archive", "delete"].includes(body.action)) throw new ApiError(400, "INVALID_FIELD", "Choose archive or delete for conversations");
+        const preview = await projectDeletionPreviewForConfig(projectId, currentCloudConfig);
+        if (body.version !== preview.version) throw new ApiError(409, "VERSION_CONFLICT", "Project changed. Review the deletion preview again.");
+        aiChat.assertProjectIdle(projectId);
+        try {
+          await aiChat.manageBoundThreads(preview.threads, body.action);
+        } catch (error) {
+          throw new ApiError(502, "CONVERSATION_ACTION_FAILED", error.message);
+        }
+        return sendJson(response, 200, { processed: preview.threads.length });
+      }
+
+      const projectDeletionPreviewRoute = pathname.match(/^\/api\/projects\/([^/]+)\/deletion-preview$/);
+      if (projectDeletionPreviewRoute) {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        const projectId = validateProjectId(decodeURIComponent(projectDeletionPreviewRoute[1]));
+        return sendJson(response, 200, database.getProjectDeletionPreview(projectId));
       }
 
       if (pathname === "/api/projects") {
@@ -2327,11 +2407,31 @@ export function createTaskboardServer(options = {}) {
           throw new ApiError(400, "INVALID_PATH", "Project id contains invalid encoding");
         }
         validateProjectId(projectId);
+        if (request.method === "PATCH") {
+          const body = await readJson(request);
+          assertPlainObject(body);
+          assertAllowedKeys(body, new Set(["name"]));
+          const name = stringField(body.name, "name", { required: true, maxLength: 120 });
+          const project = database.renameProject(projectId, name);
+          events.emit("project.updated", { project });
+          return sendJson(response, 200, { project });
+        }
         if (request.method === "DELETE") {
-          database.deleteProject(projectId);
+          const body = request.headers["content-length"] === "0"
+            || (!request.headers["content-length"] && !request.headers["transfer-encoding"])
+            ? {} : await readJson(request);
+          assertPlainObject(body);
+          assertAllowedKeys(body, new Set(["version"]));
+          aiChat.assertProjectIdle(projectId);
+          const deleted = database.deleteProject(projectId, body.version);
+          for (const attachmentId of deleted.attachmentIds) {
+            try { await unlink(path.join(resolved.attachmentsDirectory, attachmentId)); }
+            catch (error) { if (error.code !== "ENOENT") throw error; }
+          }
+          events.emit("project.deleted", { projectId });
           return sendEmpty(response, 204);
         }
-        return methodNotAllowed(response, ["DELETE"]);
+        return methodNotAllowed(response, ["PATCH", "DELETE"]);
       }
 
       const projectLabelsRoute = pathname.match(/^\/api\/projects\/([^/]+)\/labels$/);
@@ -3226,6 +3326,7 @@ export function createTaskboardServer(options = {}) {
       events.close();
       for (const response of aiEventResponses) response.end();
       aiEventResponses.clear();
+      await desktopHost.close();
       await aiChat.close();
       await projectSummary.close();
       await serverClosed;

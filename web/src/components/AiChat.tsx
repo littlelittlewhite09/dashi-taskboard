@@ -105,6 +105,7 @@ interface AiChatProps {
   issueId: string | null;
   codexProjectIdentity: CodexProjectIdentity | null;
   onThreadsChange?: (threads: AiChatThread[]) => void;
+  projectDeletion?: { projectId: string } | null;
   openThreadRequest?: AiChatOpenThreadRequest | null;
   onOpenThreadRequestHandled: (requestId: number) => void;
 }
@@ -1233,6 +1234,7 @@ export function AiChat({
   issueId,
   codexProjectIdentity,
   onThreadsChange,
+  projectDeletion,
   openThreadRequest,
   onOpenThreadRequestHandled,
 }: AiChatProps) {
@@ -1305,6 +1307,17 @@ export function AiChat({
     selectedThreadRef.current = threadId;
     setSelectedThreadId(threadId);
   }, []);
+
+  useEffect(() => {
+    if (!projectDeletion) return;
+    if (threads.some((thread) => thread.id === selectedThreadRef.current && thread.origin.projectId === projectDeletion.projectId)) {
+      selectThread(null);
+      setSnapshot(null);
+      setError(null);
+      setPanelOpen(false);
+    }
+    setThreads((current) => current.filter((thread) => thread.origin.projectId !== projectDeletion.projectId));
+  }, [projectDeletion, selectThread]);
 
   useEffect(() => {
     selectedThreadRef.current = selectedThreadId;

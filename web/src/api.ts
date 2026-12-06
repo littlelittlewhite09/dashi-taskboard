@@ -519,9 +519,37 @@ export async function deleteProjectLabel(projectId: string, label: string): Prom
   return data.project;
 }
 
-export async function deleteProject(projectId: string): Promise<void> {
+export interface ProjectDeletionPreview {
+  projectId: string;
+  projectName: string;
+  issueCount: number;
+  archivedIssueCount: number;
+  threads: Array<{ threadId: string; codexHostId: string; codexProjectKind: "local" | "remote"; issueIdentifiers: string[] }>;
+  version: string;
+  dataVersion?: string;
+}
+
+export function getProjectDeletionPreview(projectId: string): Promise<ProjectDeletionPreview> {
+  return request(`/api/projects/${encodeURIComponent(projectId)}/deletion-preview`);
+}
+
+export async function renameProject(projectId: string, name: string): Promise<Project> {
+  const data = await request<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH", body: JSON.stringify({ name }),
+  });
+  return data.project;
+}
+
+export async function deleteProject(projectId: string, preview: ProjectDeletionPreview, action: "keep" | "archive" | "delete"): Promise<void> {
+  if (action !== "keep" && preview.threads.length > 0) {
+    await request(`/api/local/projects/${encodeURIComponent(projectId)}/conversations`, {
+      method: "POST",
+      body: JSON.stringify({ action, version: preview.version }),
+    });
+  }
   await request(`/api/projects/${encodeURIComponent(projectId)}`, {
     method: "DELETE",
+    body: JSON.stringify({ version: preview.dataVersion ?? preview.version }),
   });
 }
 
@@ -578,7 +606,7 @@ export async function createTask(projectId: string, draft: TaskDraft, threadId?:
   return data.task;
 }
 
-export async function updateTask(task: Task, draft: TaskDraft, threadId?: string): Promise<Task> {
+export async function updateTask(task: Task, draft: Partial<TaskDraft>, threadId?: string): Promise<Task> {
   const data = await request<{ task: Task }>(`/api/tasks/${encodeURIComponent(task.id)}`, {
     method: "PATCH",
     body: JSON.stringify({ version: task.version, ...draft, ...(threadId ? { threadId } : {}) }),
@@ -805,4 +833,12 @@ export function resolvePersistedAttachmentUrl(value: string): string {
     return value;
   }
   return value;
+}
+
+export function getDesktopHostContext(): Promise<HostContext> {
+  return request("/api/local/desktop-context");
+}
+
+export function requestDesktopAutomation<T>(payload: Record<string, unknown>): Promise<T> {
+  return request("/api/local/desktop-automation", { method: "POST", body: JSON.stringify(payload) });
 }
